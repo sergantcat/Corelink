@@ -4,12 +4,12 @@ const {
     ContainerBuilder,
     PermissionFlagsBits,
     TextDisplayBuilder,
-    SeparatorBuilder,
     SeparatorSpacingSize,
 } = require("discord.js");
 
+const LOG_CHANNEL_ID = process.env.LOG_CHANNEL_ID;
+const { randomUUID } = require("crypto");
 const db = require("../db.js");
-const randomUUID = require('crypto')
 
 module.exports = {
     data: new SlashCommandBuilder()
@@ -21,7 +21,7 @@ module.exports = {
                 .setDescription("Issue a Strike on a Staff Member.")
                 .addUserOption((option) =>
                     option
-                        .setName("user")  
+                        .setName("user")
                         .setDescription("The Staff Member to issue a Strike on.")
                         .setRequired(true)
                 )
@@ -63,48 +63,57 @@ module.exports = {
         ),
 
     async autocomplete(interaction) {
-        const focusedOption = interaction.options.getFocused(true);
-        if (interaction.options.getSubcommand() !== "delete" || focusedOption.name !== "strike") {
+        const focused = interaction.options.getFocused(true);
+
+        if (
+            interaction.options.getSubcommand() !== "delete" ||
+            focused.name !== "strike" ||
+            !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)
+        ) {
             return interaction.respond([]);
         }
 
-        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-            return interaction.respond([]);
-        }
+        
+        const userId = interaction.options.get("user")?.value;
+        if (!userId) return interaction.respond([]);
 
-        const user = interaction.options.getUser("user");
-        if (!user) {
-            return interaction.respond([]);
-        }
+        const query = String(focused.value ?? "").trim().toLowerCase();
 
-        const query = String(focusedOption.value ?? "").trim().toLowerCase();
         const strikes = await db("strikes")
-            .select("id", "reason", "date", "user")
-            .where({ user: user.id })
-            .orderBy("date", "desc");
+            .select("id", "reason", "date", "moderator")
+            .where({ user: String(userId) })
+            .orderBy("date", "desc")
+            .limit(100);
 
         const choices = strikes
-            .map((strike) => ({
-                strike,
-                name: `#${strike.id} - ${String(strike.reason ?? "No reason provided")}`,
-            }))
-            .filter(({ strike, name }) =>
-                `${name} ${strike.id} ${strike.reason ?? ""}`.toLowerCase().includes(query)
-            )
+            .map((s) => {
+                const reason = String(s.reason ?? "No reason provided");
+                const date = new Date(s.date).toLocaleDateString("en-GB");
+                const prefix = `${date} | ${s.moderator} | ${s.id} | `;
+                const room = Math.max(100 - prefix.length, 0);
+                const shortReason = reason.length > room
+                    ? `${reason.slice(0, Math.max(room - 1, 0))}…`
+                    : reason;
+
+                return {
+                    haystack: `${date} ${s.moderator} ${s.id} ${reason}`.toLowerCase(),
+                    name: `${prefix}${shortReason}`.slice(0, 100),
+                    value: String(s.id),
+                };
+            })
+            .filter((c) => c.haystack.includes(query))
             .slice(0, 25)
-            .map(({ strike, name }) => ({
-                name: name.slice(0, 100),
-                value: String(strike.id).slice(0, 100),
-            }));
+            .map(({ name, value }) => ({ name, value }));
 
         return interaction.respond(choices);
     },
-    
+
     async execute(interaction) {
         const subcommand = interaction.options.getSubcommand();
         const user = interaction.options.getUser("user") ?? interaction.user;
         const isManager = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
-        const canFetchUser = user?.id === interaction.user.id || isManager;
+        const canFetchUser = user.id === interaction.user.id || isManager;
+        const ephemeralV2 = MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral;
 
         if ((subcommand === "issue" || subcommand === "delete") && !isManager) {
             const container = new ContainerBuilder()
@@ -112,205 +121,280 @@ module.exports = {
                 .addTextDisplayComponents((textDisplay) => textDisplay
                     .setContent("### Access Denied\nYou need Manage Server permission to issue or delete strikes.")
                 );
-            return interaction.reply({
-                components: [container],
-                flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-            });
+            return interaction.reply({ components: [container], flags: ephemeralV2 });
         }
 
         if (subcommand === "fetch" && !canFetchUser) {
-             const container = new ContainerBuilder()
-    .setAccentColor(13895688)
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent(" # <:denied:1544287937628348528> Access Denied")
-    )
-    .addSeparatorComponents((separator) => separator
-        .setDivider(true)
-        .setSpacing(SeparatorSpacingSize.Large)
-    )
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent("### You dont have Permision to run this command")
-    )
-    .addSeparatorComponents((separator) => separator
-        .setDivider(true)
-    )
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent(`-# **${interaction.client.user.username}**`)
-    );
-            return interaction.reply({ components: [container], ephemeral: true, flags: MessageFlags.Ephemeral.IsComponentsV2 });
-        }
-
-        if (subcommand === "issue") {
-            const user = interaction.options.getUser("user");
-            const reason = interaction.options.getString("reason");
-            const strikeId = randomUUID.randomUUID();
-
-            await db ('strikes') .insert({
-                id: strikeId,
-                user: user.id,
-                date : new Date(),
-                reason: reason,
-                moderator : interaction.user.id,
-              
-            });
             const container = new ContainerBuilder()
-    .setAccentColor(11730944)
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent("# <:strike:1556233480269209691> A Strike has been Issued ")
-    )
-    .addSeparatorComponents((separator) => separator
-        .setDivider(true)
-        .setSpacing(SeparatorSpacingSize.Large)
-    )
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent("A Strike Has been Issued, if you Belive this is a Misstake Contact a Staff Manager or an HR member.")
-    )
-    .addSeparatorComponents((separator) => separator
-        .setDivider(true)
-        .setSpacing(SeparatorSpacingSize.Large)
-    )
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent(`**Strike ID:** \`${strikeId}\`\n**Reason:** ${reason}\n**Issued by:** <@${interaction.user.id}>`)
-    )
-    .addSeparatorComponents((separator) => separator
-        .setDivider(true)
-        .setSpacing(SeparatorSpacingSize.Large)
-    )
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent(`-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`)
-    );
-
-            await user.send({
-                flags: MessageFlags.IsComponentsV2,
-                components: [container],
-            });
-            const component = new ContainerBuilder()
-    .setAccentColor(16713222)
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent("# <:strike:1556233480269209691>  Success")
-    )
-    .addSeparatorComponents((separator) => separator
-        .setDivider(true)
-    )
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent(`Succesfully issued a strike on : <@${user.id}>.`)
-    );
-            return interaction.reply({components: [component], ephemeral: true, flags: MessageFlags.IsComponentsV2 });
-            
-        }
-
-        if (subcommand === "fetch") {
-              const strikes = await db('strikes')
-                  .select('id', 'reason', 'date', 'moderator')
-                  .where({ user: user.id })
-                  .orderBy('date', 'desc');
-        const container = new ContainerBuilder()
-            .setAccentColor(7472132)
-            .addTextDisplayComponents(new TextDisplayBuilder()
-                .setContent(`# Strikes for <@${user.id}> (${strikes.length})`)
-            )
-            .addSeparatorComponents((separator) => separator
-                .setDivider(true)
-                .setSpacing(SeparatorSpacingSize.Small)
-            );
-
-        if (strikes.length) {
-            strikes.forEach((strike, index) => {
-                container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-                    `- **ID:** \`${strike.id}\` Reason: ${strike.reason} (${new Date(strike.date).toLocaleString()}) · Issued by <@${strike.moderator}>`
-                ));
-
-                if (index < strikes.length - 1) {
-                    container.addSeparatorComponents((separator) => separator
-                        .setDivider(true)
-                        .setSpacing(SeparatorSpacingSize.Small)
-                    );
-                }
-            });
-        } else {
-            container.addTextDisplayComponents(new TextDisplayBuilder().setContent(" ## No strikes found."));
-        }
-
-        container
-            .addSeparatorComponents((separator) => separator
-                .setDivider(true)
-                .setSpacing(SeparatorSpacingSize.Small)
-            )
-            .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-                `-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`
-            ));
-
-        return interaction.reply({
-            components: [container],
-            flags: MessageFlags.IsComponentsV2,
-            allowedMentions: { parse: [] },
-        });
-        }
-        if (subcommand === "delete") {
-            const strikeId = interaction.options.getString("strike");
-            const strike = await db('strikes').where({ id: strikeId, user: user.id }).first();
-            if (!strike) {
-                return interaction.reply({ content: "Strike not found.", ephemeral: true });
-            }
-            await db('strikes').where({ id: strikeId, user: user.id }).delete();
-
-            const container = new ContainerBuilder()
-                .setAccentColor(96512)
+                .setAccentColor(13895688)
                 .addTextDisplayComponents((textDisplay) => textDisplay
-                    .setContent("# <:check:1556233903931392052> Strike Termination Notice")
-                )
-                .addSeparatorComponents((separator) => separator
-                    .setDivider(true)
-                )
-                .addTextDisplayComponents((textDisplay) => textDisplay
-                    .setContent("### Greetings, Your strike With Id displayed Below has been Removed.")
-                )
-                .addSeparatorComponents((separator) => separator
-                    .setDivider(true)
-                    .setSpacing(SeparatorSpacingSize.Small)
-                )
-                .addTextDisplayComponents((textDisplay) => textDisplay
-                    .setContent(`- **ID:** \`${strike.id}\`\n Reason: ${strike.reason} \n (${new Date(strike.date).toLocaleString()}) · Issued by <@${strike.moderator}>`)
+                    .setContent("# Access Denied")
                 )
                 .addSeparatorComponents((separator) => separator
                     .setDivider(true)
                     .setSpacing(SeparatorSpacingSize.Large)
                 )
                 .addTextDisplayComponents((textDisplay) => textDisplay
-                    .setContent("### Please Do not break the Staff Guidelines Again.")
+                    .setContent("### You don't have permission to run this command")
                 )
                 .addSeparatorComponents((separator) => separator
                     .setDivider(true)
                 )
                 .addTextDisplayComponents((textDisplay) => textDisplay
-                    .setContent(  `-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`)
+                    .setContent(`-# **${interaction.client.user.username}**`)
+                );
+            return interaction.reply({ components: [container], flags: ephemeralV2 });
+        }
+
+        if (subcommand === "issue") {
+            const reason = interaction.options.getString("reason");
+            const strikeId = randomUUID();
+
+            await db("strikes").insert({
+                id: strikeId,
+                user: user.id,
+                date: new Date(),
+                reason: reason,
+                moderator: interaction.user.id,
+            });
+
+            const container = new ContainerBuilder()
+                .setAccentColor(11730944)
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent("# A Strike has been Issued")
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                    .setSpacing(SeparatorSpacingSize.Large)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent("A Strike has been issued. If you believe this is a mistake, contact a Staff Manager or an HR member.")
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                    .setSpacing(SeparatorSpacingSize.Large)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(`**Strike ID:** \`${strikeId}\`\n**Reason:** ${reason}\n**Issued by:** <@${interaction.user.id}>`)
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                    .setSpacing(SeparatorSpacingSize.Large)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(`-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`)
                 );
 
-            await user.send({
-                flags: MessageFlags.IsComponentsV2,
+            let dmFailed = false;
+            await user
+                .send({ flags: MessageFlags.IsComponentsV2, components: [container] })
+                .catch(() => { dmFailed = true; });
+
+            const component = new ContainerBuilder()
+                .setAccentColor(16713222)
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent("# Success")
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(
+                        `Successfully issued a strike on <@${user.id}>.` +
+                        (dmFailed ? "\n-# Could not DM the user (DMs closed)." : "")
+                    )
+                );
+
+            const logContainer = new ContainerBuilder()
+                .setAccentColor(15802657)
+                .addSectionComponents((section) => section
+                    .addTextDisplayComponents((textDisplay) => textDisplay
+                        .setContent("## A Strike Was Issued")
+                    )
+                    .setThumbnailAccessory((thumbnail) => thumbnail
+                        .setURL(interaction.user.displayAvatarURL({ extension: "png" }))
+                    )
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(
+                        `**Moderator:** <@${interaction.user.id}> (\`${interaction.user.id}\`)\n` +
+                        `**Striked user:** <@${user.id}> (\`${user.id}\`)\n` +
+                        `**Strike ID:** \`${strikeId}\`\n**Reason:**`
+                    )
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(reason)
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(`-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`)
+                );
+               await interaction.client.channels.cache.get(LOG_CHANNEL_ID)?.send({
+               components: [logContainer],
+               flags: MessageFlags.IsComponentsV2,
+                allowedMentions: { parse: [] },
+                });
+            return interaction.reply({ components: [component], flags: ephemeralV2 });
+           
+
+        }
+
+        if (subcommand === "fetch") {
+            const strikes = await db("strikes")
+                .select("id", "reason", "date", "moderator")
+                .where({ user: user.id })
+                .orderBy("date", "desc");
+
+            const container = new ContainerBuilder()
+                .setAccentColor(7472132)
+                .addTextDisplayComponents(new TextDisplayBuilder()
+                    .setContent(`# Strikes for <@${user.id}> (${strikes.length})`)
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                    .setSpacing(SeparatorSpacingSize.Small)
+                );
+
+            if (strikes.length) {
+                strikes.forEach((strike, index) => {
+                    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+                        `- **ID:** \`${strike.id}\` Reason: ${strike.reason} (${new Date(strike.date).toLocaleString()}) · Issued by <@${strike.moderator}>`
+                    ));
+
+                    if (index < strikes.length - 1) {
+                        container.addSeparatorComponents((separator) => separator
+                            .setDivider(true)
+                            .setSpacing(SeparatorSpacingSize.Small)
+                        );
+                    }
+                });
+            } else {
+                container.addTextDisplayComponents(new TextDisplayBuilder().setContent("## No strikes found."));
+            }
+
+            container
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                    .setSpacing(SeparatorSpacingSize.Small)
+                )
+                .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+                    `-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`
+                ));
+
+            return interaction.reply({
                 components: [container],
-            });
-
-            const successcontainer = new ContainerBuilder()
-    .setAccentColor(1376006)
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent("# <:check:1556233903931392052> Success")
-    )
-    .addSeparatorComponents((separator) => separator
-        .setDivider(true)
-    )
-    .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent(`Strike with ID \`${strike.id}\` has been removed from <@${user.id}>.`)
-    );
-
-            return interaction.reply({ components: [successcontainer], ephemeral: true,
-                flags: MessageFlags.IsComponentsV2
+                flags: MessageFlags.IsComponentsV2,
+                allowedMentions: { parse: [] },
             });
         }
-    
-    }
 
-        
+        if (subcommand === "delete") {
+            const strikeId = interaction.options.getString("strike");
+            const strike = await db("strikes").where({ id: strikeId, user: user.id }).first();
 
-};  
- 
+            if (!strike) {
+                return interaction.reply({
+                    content: "Strike not found.",
+                    flags: MessageFlags.Ephemeral,
+                });
+            }
+
+            const reason = String(strike.reason ?? "No reason provided");
+            await db("strikes").where({ id: strikeId, user: user.id }).delete();
+
+            const container = new ContainerBuilder()
+                .setAccentColor(96512)
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent("# Strike Termination Notice")
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent("### Greetings, your strike with the ID displayed below has been removed.")
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                    .setSpacing(SeparatorSpacingSize.Small)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(`- **ID:** \`${strike.id}\`\n Reason: ${reason} \n (${new Date(strike.date).toLocaleString()}) · Issued by <@${strike.moderator}>`)
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                    .setSpacing(SeparatorSpacingSize.Large)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent("### Please do not break the Staff Guidelines again.")
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(`-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`)
+                );
+
+            let dmFailed = false;
+            await user
+                .send({ flags: MessageFlags.IsComponentsV2, components: [container] })
+                .catch(() => { dmFailed = true; });
+
+            const successContainer = new ContainerBuilder()
+                .setAccentColor(1376006)
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent("# Success")
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(
+                        `Strike with ID \`${strike.id}\` has been removed from <@${user.id}>.` +
+                        (dmFailed ? "\n-# Could not DM the user (DMs closed)." : "")
+                    )
+                );
+
+                 const strikedeletecontainer = new ContainerBuilder()
+                .setAccentColor(196352)
+                .addSectionComponents((section) => section
+                    .addTextDisplayComponents((textDisplay) => textDisplay
+                        .setContent("## A Strike Was Deleted")
+                    )
+                    .setThumbnailAccessory((thumbnail) => thumbnail
+                        .setURL(interaction.user.displayAvatarURL({ extension: "png" }))
+                    )
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(
+                        `**Moderator:** <@${interaction.user.id}> (\`${interaction.user.id}\`)\n` +
+                        `**Striked user:** <@${user.id}> (\`${user.id}\`)\n` +
+                        `**Strike ID:** \`${strikeId}\`\n**Reason:**`
+                    )
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(reason)
+                )
+                .addSeparatorComponents((separator) => separator
+                    .setDivider(true)
+                )
+                .addTextDisplayComponents((textDisplay) => textDisplay
+                    .setContent(`-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`)
+                );
+               await interaction.client.channels.cache.get(LOG_CHANNEL_ID)?.send({
+               components: [strikedeletecontainer],
+               flags: MessageFlags.IsComponentsV2,
+                allowedMentions: { parse: [] }, 
+                });
+
+            return interaction.reply({ components: [successContainer], flags: ephemeralV2 });
+        }
+    },
+};

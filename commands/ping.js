@@ -12,7 +12,7 @@ module.exports = {
         const component = new ContainerBuilder()
             .setAccentColor(65313)
             .addTextDisplayComponents((textDisplay) => textDisplay
-                .setContent("Pong 🏓")
+                .setContent("### Pong 🏓")
             )
             .addSeparatorComponents((separator) => separator
                 .setDivider(true)
