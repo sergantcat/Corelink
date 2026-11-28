@@ -1,4 +1,4 @@
-const {
+const { InteractionContextType,
     SlashCommandBuilder,
     ContainerBuilder,
     TextDisplayBuilder,
@@ -9,7 +9,8 @@ const {
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('info')
-        .setDescription('Shows information'),
+        .setDescription('Shows information')
+        .setContexts(InteractionContextType.Guild), // server-only: needs server info
 
     async execute(interaction) {
 

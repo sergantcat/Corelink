@@ -1,4 +1,4 @@
-const {
+const { InteractionContextType,
   SlashCommandBuilder,
   PermissionFlagsBits,
   ContainerBuilder,
@@ -12,6 +12,7 @@ module.exports = {
   data: new SlashCommandBuilder()
     .setName('dm')
     .setDescription('Send a DM to a user through the bot')
+        .setContexts(InteractionContextType.Guild) // staff/server-only: never usable from DMs
     .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers) // Mod+ only
     .addUserOption((opt) =>
       opt.setName('user').setDescription('User to DM').setRequired(true)
