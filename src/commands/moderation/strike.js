@@ -1,4 +1,4 @@
-const {
+const { InteractionContextType,
     SlashCommandBuilder,
     MessageFlags,
     ContainerBuilder,
@@ -8,13 +8,31 @@ const {
 } = require("discord.js");
 
 const LOG_CHANNEL_ID = process.env.LOG_CHANNEL_ID;
+
+// Discord allows 40 components and 4000 characters of text per message,
+// so /strike fetch shows only the most recent strikes, with reasons shortened.
+const FETCH_SHOW_LIMIT = 10;
+const FETCH_REASON_LIMIT = 200;
+const shorten = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const { randomUUID } = require("crypto");
-const db = require("../db.js");
+const db = require("../../db.js");
+
+// Fetch (not just cache-get) the log channel; a failed log should never fail the command.
+async function sendToLogChannel(client, payload) {
+    if (!LOG_CHANNEL_ID) return;
+    try {
+        const channel = await client.channels.fetch(LOG_CHANNEL_ID);
+        await channel?.send(payload);
+    } catch (error) {
+        console.error("Failed to send strike log:", error);
+    }
+}
 
 module.exports = {
     data: new SlashCommandBuilder()
         .setName("strike")
         .setDescription("Issue a Strike on a Staff Member.")
+        .setContexts(InteractionContextType.Guild) // staff/server-only: never usable from DMs
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("issue")
@@ -30,6 +48,7 @@ module.exports = {
                         .setName("reason")
                         .setDescription("The Reason for the Strike.")
                         .setRequired(true)
+                        .setMaxLength(1000)
                 )
         )
         .addSubcommand((subcommand) =>
@@ -150,6 +169,9 @@ module.exports = {
             const reason = interaction.options.getString("reason");
             const strikeId = randomUUID();
 
+            // DB write + DM + log can take longer than Discord's 3s reply window
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
             await db("strikes").insert({
                 id: strikeId,
                 user: user.id,
@@ -234,12 +256,12 @@ module.exports = {
                 .addTextDisplayComponents((textDisplay) => textDisplay
                     .setContent(`-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`)
                 );
-               await interaction.client.channels.cache.get(LOG_CHANNEL_ID)?.send({
-               components: [logContainer],
-               flags: MessageFlags.IsComponentsV2,
+            await sendToLogChannel(interaction.client, {
+                components: [logContainer],
+                flags: MessageFlags.IsComponentsV2,
                 allowedMentions: { parse: [] },
-                });
-            return interaction.reply({ components: [component], flags: ephemeralV2 });
+            });
+            return interaction.editReply({ components: [component], flags: MessageFlags.IsComponentsV2 });
            
 
         }
@@ -261,18 +283,26 @@ module.exports = {
                 );
 
             if (strikes.length) {
-                strikes.forEach((strike, index) => {
+                const shown = strikes.slice(0, FETCH_SHOW_LIMIT);
+                shown.forEach((strike, index) => {
+                    const reason = shorten(String(strike.reason ?? "No reason provided"), FETCH_REASON_LIMIT);
                     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-                        `- **ID:** \`${strike.id}\` Reason: ${strike.reason} (${new Date(strike.date).toLocaleString()}) · Issued by <@${strike.moderator}>`
+                        `- **ID:** \`${strike.id}\` Reason: ${reason} (${new Date(strike.date).toLocaleString()}) · Issued by <@${strike.moderator}>`
                     ));
 
-                    if (index < strikes.length - 1) {
+                    if (index < shown.length - 1) {
                         container.addSeparatorComponents((separator) => separator
                             .setDivider(true)
                             .setSpacing(SeparatorSpacingSize.Small)
                         );
                     }
                 });
+
+                if (strikes.length > shown.length) {
+                    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+                        `-# …and ${strikes.length - shown.length} older strike(s) not shown.`
+                    ));
+                }
             } else {
                 container.addTextDisplayComponents(new TextDisplayBuilder().setContent("## No strikes found."));
             }
@@ -295,13 +325,11 @@ module.exports = {
 
         if (subcommand === "delete") {
             const strikeId = interaction.options.getString("strike");
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             const strike = await db("strikes").where({ id: strikeId, user: user.id }).first();
 
             if (!strike) {
-                return interaction.reply({
-                    content: "Strike not found.",
-                    flags: MessageFlags.Ephemeral,
-                });
+                return interaction.editReply({ content: "Strike not found." });
             }
 
             const reason = String(strike.reason ?? "No reason provided");
@@ -388,13 +416,13 @@ module.exports = {
                 .addTextDisplayComponents((textDisplay) => textDisplay
                     .setContent(`-# ${interaction.client.user.username} · ${new Date().toLocaleString()}`)
                 );
-               await interaction.client.channels.cache.get(LOG_CHANNEL_ID)?.send({
-               components: [strikedeletecontainer],
-               flags: MessageFlags.IsComponentsV2,
-                allowedMentions: { parse: [] }, 
-                });
+            await sendToLogChannel(interaction.client, {
+                components: [strikedeletecontainer],
+                flags: MessageFlags.IsComponentsV2,
+                allowedMentions: { parse: [] },
+            });
 
-            return interaction.reply({ components: [successContainer], flags: ephemeralV2 });
+            return interaction.editReply({ components: [successContainer], flags: MessageFlags.IsComponentsV2 });
         }
     },
 };

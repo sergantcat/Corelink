@@ -1,5 +1,5 @@
-const {SlashCommandBuilder,ContainerBuilder,TextDisplayBuilder,SeparatorBuilder,SeparatorSpacingSize,MessageFlags,PermissionFlagsBits} = require('discord.js')
-const knex = require('../db')
+const { InteractionContextType,SlashCommandBuilder,ContainerBuilder,TextDisplayBuilder,SeparatorBuilder,SeparatorSpacingSize,MessageFlags,PermissionFlagsBits} = require('discord.js')
+const knex = require('../../db')
 
 const MAIN_DEV_ROLE_ID = process.env.MAIN_DEV_ROLE_ID;
 const SENIOR_DEV_ROLE_ID = process.env.SENIOR_DEV_ROLE_ID;
@@ -16,7 +16,8 @@ module.exports = {
     data: new SlashCommandBuilder()
     .setName('devs')
     .setDescription('[STM] Allows to Remove or Add developers')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+        .setContexts(InteractionContextType.Guild) // staff/server-only: never usable from DMs
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addSubcommand(sub=>
         sub
         .setName('add')
@@ -78,7 +79,7 @@ module.exports = {
         .setDivider(true)
     )
     .addTextDisplayComponents((textDisplay) => textDisplay
-        .setContent(`interaction.client.username`)
+        .setContent(`-# ${interaction.client.user.username}`)
     );
         return interaction.reply({ 
               components:[container],
@@ -103,6 +104,15 @@ module.exports = {
 
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
+            const existing = await knex('devs').where({ user: user.id }).first();
+            if (existing) {
+                return interaction.editReply({
+                    components: [createResponseContainer(`<@${user.id}> is already on the developer team as **${String(existing.rank).replace(/_/g, ' ')}**. Remove them first to change rank.`, 13895688)],
+                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                    allowedMentions: { parse: [] },
+                });
+            }
+
             const member = await interaction.guild.members.fetch(user.id);
             await member.roles.add([MAIN_DEV_ROLE_ID, secondaryRoleId]);
             await knex('devs').insert({

@@ -18,7 +18,7 @@
 
 require("dotenv").config();
 
-const {
+const { InteractionContextType,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -74,6 +74,21 @@ const IDS = {
   denyReasonModal: "app_deny_reason_modal",
 };
 
+// Only admins or members with the reviewer role may accept/deny applications.
+function canReview(interaction) {
+  if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return true;
+  const roles = interaction.member?.roles;
+  // Cached GuildMember has roles.cache; uncached API member has an array of role IDs.
+  const roleIds = Array.isArray(roles) ? roles : roles?.cache ? [...roles.cache.keys()] : [];
+  return Boolean(REVIEW_ROLE_ID) && roleIds.includes(REVIEW_ROLE_ID);
+}
+
+// True once someone has already accepted/denied (prevents double-click duplicates).
+function isAlreadyDecided(message) {
+  const status = getEmbedFieldValue(message?.embeds?.[0], "Status");
+  return Boolean(status) && !status.startsWith("⏳");
+}
+
 function getApplicantIdFromInteraction(interaction) {
   const parts = interaction.customId?.split("_") ?? [];
   const maybeId = parts[parts.length - 1];
@@ -103,6 +118,7 @@ const partnershipCommand = {
   data: new SlashCommandBuilder()
     .setName("post-partnership")
     .setDescription("Post the partnership application prompt")
+        .setContexts(InteractionContextType.Guild) // staff/server-only: never usable from DMs
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   async execute(interaction) {
@@ -193,6 +209,18 @@ async function postApplicationEmbed(channel, botUsername) {
 // ─────────────────────────────────────────────
 async function handleApplicationInteractions(interaction) {
   try {
+    const isReviewAction =
+      (interaction.isButton() && [IDS.accept, IDS.deny].some((id) => interaction.customId.startsWith(id))) ||
+      (interaction.isModalSubmit() && interaction.customId.startsWith(IDS.denyReasonModal));
+    if (isReviewAction) {
+      if (!canReview(interaction)) {
+        return interaction.reply({ content: "Only application reviewers can do this.", flags: MessageFlags.Ephemeral });
+      }
+      if (isAlreadyDecided(interaction.message)) {
+        return interaction.reply({ content: "This application has already been handled.", flags: MessageFlags.Ephemeral });
+      }
+    }
+
     if (interaction.isButton()) {
       if (interaction.customId === IDS.applyButton) return showApplicationModal(interaction);
       if (interaction.customId.startsWith(IDS.accept)) return handleDecision(interaction, "accept");
@@ -227,31 +255,36 @@ async function showApplicationModal(interaction) {
     .setCustomId("server_name")
     .setLabel("Your server name")
     .setStyle(TextInputStyle.Short)
-    .setRequired(true);
+    .setRequired(true)
+    .setMaxLength(100);
 
   const inviteLink = new TextInputBuilder()
     .setCustomId("invite_link")
     .setLabel("Invite link to your server")
     .setStyle(TextInputStyle.Short)
-    .setRequired(true);
+    .setRequired(true)
+    .setMaxLength(200);
 
   const memberCount = new TextInputBuilder()
     .setCustomId("member_count")
     .setLabel("Server members count")
     .setStyle(TextInputStyle.Short)
-    .setRequired(true);
+    .setRequired(true)
+    .setMaxLength(20);
 
   const robloxGroupLink = new TextInputBuilder()
     .setCustomId("roblox_group_link")
     .setLabel("Roblox group link")
     .setStyle(TextInputStyle.Short)
-    .setRequired(true);
+    .setRequired(true)
+    .setMaxLength(300);
 
   const whyPartnership = new TextInputBuilder()
     .setCustomId("why_partnership")
     .setLabel("Why do you want to partner with us?")
     .setStyle(TextInputStyle.Paragraph)
-    .setRequired(true);
+    .setRequired(true)
+    .setMaxLength(1000);
 
   modal.addComponents(
     new ActionRowBuilder().addComponents(serverName),
@@ -367,7 +400,8 @@ async function showDenyReasonModal(interaction) {
     .setCustomId("deny_reason")
     .setLabel("Why are we denying this application?")
     .setStyle(TextInputStyle.Paragraph)
-    .setRequired(true);
+    .setRequired(true)
+    .setMaxLength(900);
 
   modal.addComponents(new ActionRowBuilder().addComponents(reason));
 

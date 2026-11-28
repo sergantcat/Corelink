@@ -1,20 +1,21 @@
+const path = require('path');
 
-
-require('dotenv').config();
+// .env lives in the project root, one level above src/
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const {
     Client,
     Collection,
+    Events,
     GatewayIntentBits,
+    MessageFlags,
     REST,
     Routes
 } = require('discord.js');
 
-const fs = require('fs');
 const { reportStatus } = require('./statusReporter.js');
-const path = require('path');
+const { loadCommands, loadEvents } = require('./loader');
 const { handleDmReplyButton, handleDmReplyModal } = require('./handlers/dmReplyHandler');
-const db = require('./db')
 
 const client = new Client({
     intents: [
@@ -29,41 +30,26 @@ client.on('shardError', (err) => console.error('Shard error:', err));
 client.on('shardDisconnect', () => console.log('Shard disconnected'));
 client.on('shardReconnecting', () => console.log('Shard reconnecting...'));
 
-client.commands = new Collection();
-const commands = [];
-const commandsPath = path.join(__dirname, 'commands');
-
-const commandFiles = fs.readdirSync(commandsPath).filter(file => file.endsWith('.js'));
-for (const file of commandFiles) {
-    const command = require(path.join(commandsPath, file));
-    if (!command?.data?.name) continue;
-    client.commands.set(command.data.name, command);
-    commands.push(command.data.toJSON());
-}
+// --- Load commands (searches subfolders: commands/moderation, commands/fun, ...) ---
+client.commands = new Collection(loadCommands(path.join(__dirname, 'commands')));
+const commands = [...client.commands.values()].map((command) => command.data.toJSON());
+console.log(`Loaded ${commands.length} commands.`);
 
 // --- Load events ---
-const eventsPath = path.join(__dirname, 'events');
-if (fs.existsSync(eventsPath)) {
-    const eventFiles = fs.readdirSync(eventsPath).filter(file => file.endsWith('.js'));
-    for (const file of eventFiles) {
-        const event = require(path.join(eventsPath, file));
-        if (!event?.name || !event?.execute) continue;
-        const executeEvent = async (...args) => {
-            try {
-                await event.execute(...args);
-            } catch (error) {
-                console.error(`Event ${event.name} execution failed:`, error);
-            }
-        };
-        if (event.once) {
-            client.once(event.name, (...args) => executeEvent(...args));
-        } else {
-            client.on(event.name, (...args) => executeEvent(...args));
+for (const event of loadEvents(path.join(__dirname, 'events'))) {
+    const executeEvent = async (...args) => {
+        try {
+            await event.execute(...args);
+        } catch (error) {
+            console.error(`Event ${event.name} execution failed:`, error);
         }
-        console.log(`Loaded event: ${event.name}`);
+    };
+    if (event.once) {
+        client.once(event.name, executeEvent);
+    } else {
+        client.on(event.name, executeEvent);
     }
-} else {
-    console.warn('No events folder found at', eventsPath);
+    console.log(`Loaded event: ${event.name}`);
 }
 
 const token = process.env.TOKEN;
@@ -89,19 +75,20 @@ const rest = new REST({ version: '10' }).setToken(token);
         console.error('Failed to register slash commands:', error);
     }
 })();
-client.once('ready', () => {
+client.once(Events.ClientReady, () => {
     console.log('Corelink is online!');
     reportStatus('nucleo', 'online');
     setInterval(() => reportStatus('nucleo', 'online'), 60000);
 });
 
-
-
-
-process.on('SIGINT', async () => {
+// SIGINT = Ctrl+C locally, SIGTERM = how most hosts / pm2 / docker stop the process
+async function shutdown() {
     await reportStatus('corelink', 'offline');
+    client.destroy();
     process.exit();
-});
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
 
 client.on('interactionCreate', async interaction => {
     console.log('Interaction received:', interaction.type, interaction.commandName ?? interaction.customId ?? '(unknown)');
@@ -142,10 +129,12 @@ client.on('interactionCreate', async interaction => {
 
     const requiredPermissions = command.requiredPermissions ?? command.data?.defaultMemberPermissions ?? command.data?.toJSON?.().default_member_permissions;
 
-    if (requiredPermissions && interaction.inGuild() && !interaction.memberPermissions?.has(requiredPermissions)) {
+    // Discord doesn't apply permission requirements in DMs, so a command that needs
+    // permissions must never run outside a server (e.g. /reboot from a DM).
+    if (requiredPermissions && (!interaction.inGuild() || !interaction.memberPermissions?.has(requiredPermissions))) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
-            ephemeral: true
+            flags: MessageFlags.Ephemeral
         });
         return;
     }

@@ -1,4 +1,4 @@
-const {
+const { InteractionContextType,
   SlashCommandBuilder,
   TextDisplayBuilder,
   SeparatorBuilder,
@@ -12,6 +12,7 @@ module.exports = {
   data: new SlashCommandBuilder()
     .setName("reboot")
     .setDescription("Reboots the bot.")
+        .setContexts(InteractionContextType.Guild) // staff/server-only: never usable from DMs
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   async execute(interaction) {
